@@ -1,6 +1,6 @@
 cask "luma" do
-  version "1.0.0"
-  sha256 "f5d1ca2a70eaff493e1fa8d7b6cbec6705cb78ed975a83964a9f4b9f04d79cd2"
+  version "1.1.0"
+  sha256 "53ee6d901199e2672909f5a5fba4dfd6ca473fd32d6d346b439695983536abdd"
 
   url "https://raw.githubusercontent.com/timBoML/timbo-utils/main/artifacts/Luma-#{version}.zip"
   name "Luma"

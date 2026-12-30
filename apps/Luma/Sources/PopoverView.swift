@@ -8,6 +8,7 @@ struct CapsuleBrightnessSlider: View {
     let iconName: String
     let accentColor: Color
     var iconColor: Color = Color.black.opacity(0.65)
+    var isDisabled: Bool = false
 
     private let trackHeight: CGFloat = 26
 
@@ -46,10 +47,12 @@ struct CapsuleBrightnessSlider: View {
                     .foregroundStyle(iconColor)
                     .frame(width: trackHeight, height: trackHeight)
             }
+            .opacity(isDisabled ? 0.58 : 1.0)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { gesture in
+                        guard !isDisabled else { return }
                         let usable = max(width - minFillWidth, 1)
                         let raw = Float((gesture.location.x - minFillWidth / 2) / usable)
                         let next = min(max(raw, 0), 1)
@@ -67,6 +70,7 @@ struct CapsuleBrightnessSlider: View {
 
 struct PopoverView: View {
     @ObservedObject var manager: DisplayManager
+    @ObservedObject var nightShift: NightShiftController
     let onQuit: () -> Void
     @State private var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
 
@@ -99,6 +103,10 @@ struct PopoverView: View {
                 }
             }
 
+            if nightShift.isSupported {
+                nightShiftControl
+            }
+
             Divider()
                 .opacity(0.45)
 
@@ -120,6 +128,34 @@ struct PopoverView: View {
                 .font(.system(size: 13.5, weight: .semibold))
 
             Spacer()
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    manager.toggleBrightnessLock()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: manager.isBrightnessLocked ? "lock.fill" : "lock.open")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(manager.isBrightnessLocked ? "Locked" : "Lock")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule()
+                        .fill(manager.isBrightnessLocked ? Color.orange.opacity(0.24) : Color.primary.opacity(0.07))
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            manager.isBrightnessLocked ? Color.orange.opacity(0.55) : Color.clear,
+                            lineWidth: 1
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Lock brightness so macOS, auto-brightness, and keyboard keys cannot change it")
 
             Button {
                 withAnimation(.easeInOut(duration: 0.16)) {
@@ -173,6 +209,12 @@ struct PopoverView: View {
 
                 Spacer()
 
+                if manager.isBrightnessLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.orange)
+                }
+
                 Text("\(Int((manager.masterBrightness * 100).rounded()))%")
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -183,8 +225,9 @@ struct PopoverView: View {
                     get: { manager.masterBrightness },
                     set: { manager.setAllDisplaysBrightness($0) }
                 ),
-                iconName: "sun.max.fill",
-                accentColor: Color.white.opacity(0.92)
+                iconName: manager.isBrightnessLocked ? "lock.fill" : "sun.max.fill",
+                accentColor: Color.white.opacity(0.92),
+                isDisabled: manager.isBrightnessLocked
             )
 
             HStack(spacing: 6) {
@@ -207,6 +250,8 @@ struct PopoverView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .disabled(manager.isBrightnessLocked)
+                    .opacity(manager.isBrightnessLocked ? 0.55 : 1.0)
                 }
             }
         }
@@ -256,8 +301,11 @@ struct PopoverView: View {
                     get: { item.brightness },
                     set: { manager.setBrightness(for: item.id, to: $0) }
                 ),
-                iconName: item.brightness < 0.35 ? "sun.min.fill" : "sun.max.fill",
-                accentColor: Color.white.opacity(0.86)
+                iconName: manager.isBrightnessLocked
+                    ? "lock.fill"
+                    : (item.brightness < 0.35 ? "sun.min.fill" : "sun.max.fill"),
+                accentColor: Color.white.opacity(0.86),
+                isDisabled: manager.isBrightnessLocked
             )
         }
         .padding(.horizontal, 10)
@@ -296,6 +344,65 @@ struct PopoverView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.indigo.opacity(0.22), lineWidth: 0.75)
+        )
+    }
+
+    private var nightShiftControl: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "sunset.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(nightShift.isEnabled ? Color.orange : Color.secondary)
+
+                Text("Night Shift")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+
+                Spacer()
+
+                if nightShift.isEnabled {
+                    Text("\(Int((nightShift.strength * 100).rounded()))%")
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                Toggle("", isOn: Binding(
+                    get: { nightShift.isEnabled },
+                    set: { enabled in
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            nightShift.setEnabled(enabled)
+                        }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+            }
+
+            if nightShift.isEnabled {
+                CapsuleBrightnessSlider(
+                    value: Binding(
+                        get: { nightShift.strength },
+                        set: { nightShift.setStrength($0) }
+                    ),
+                    iconName: "thermometer.sun.fill",
+                    accentColor: Color.orange.opacity(0.86),
+                    iconColor: Color.white.opacity(0.95)
+                )
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(nightShift.isEnabled ? Color.orange.opacity(0.09) : Color.primary.opacity(0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(
+                    nightShift.isEnabled ? Color.orange.opacity(0.28) : Color.primary.opacity(0.06),
+                    lineWidth: 0.75
+                )
         )
     }
 

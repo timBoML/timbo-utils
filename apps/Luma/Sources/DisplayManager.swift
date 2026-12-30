@@ -28,8 +28,11 @@ final class DisplayManager: ObservableObject {
     @Published var extraDimStrength: Float = 0.45 {
         didSet { applyAllSoftwareShades() }
     }
+    @Published var isBrightnessLocked: Bool = false
     @Published var isRefreshing: Bool = false
 
+    private var lockedBrightness: [CGDirectDisplayID: Float] = [:]
+    private var lockWatchdogTask: Task<Void, Never>?
     private var screenObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private var refreshTask: Task<Void, Never>?
@@ -61,6 +64,7 @@ final class DisplayManager: ObservableObject {
     }
 
     deinit {
+        lockWatchdogTask?.cancel()
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
     }
@@ -162,17 +166,36 @@ final class DisplayManager: ObservableObject {
             }
 
             guard !Task.isCancelled else { return }
+
+            if isBrightnessLocked {
+                for idx in pendingItems.indices {
+                    let id = pendingItems[idx].id
+                    if let target = lockedBrightness[id] {
+                        pendingItems[idx].brightness = target
+                    } else {
+                        lockedBrightness[id] = pendingItems[idx].brightness
+                    }
+                }
+            }
+
             displays = pendingItems
             updateMasterAverage()
 
             let activeIDs = Set(displays.map(\.id))
             ShadeOverlayManager.shared.syncScreens(activeDisplayIDs: activeIDs)
-            applyAllSoftwareShades()
+            if isBrightnessLocked {
+                for item in displays {
+                    applyBrightness(for: item)
+                }
+            } else {
+                applyAllSoftwareShades()
+            }
         }
     }
 
     /// Sets brightness for ALL connected displays simultaneously.
     func setAllDisplaysBrightness(_ value: Float) {
+        guard !isBrightnessLocked else { return }
         let clamped = min(max(value, 0), 1)
         masterBrightness = clamped
 
@@ -184,6 +207,7 @@ final class DisplayManager: ObservableObject {
 
     /// Sets brightness for a single display.
     func setBrightness(for displayID: CGDirectDisplayID, to value: Float) {
+        guard !isBrightnessLocked else { return }
         let clamped = min(max(value, 0), 1)
         guard let idx = displays.firstIndex(where: { $0.id == displayID }) else { return }
         displays[idx].brightness = clamped
@@ -191,12 +215,74 @@ final class DisplayManager: ObservableObject {
         updateMasterAverage()
     }
 
+    func toggleBrightnessLock() {
+        setBrightnessLocked(!isBrightnessLocked)
+    }
+
+    func setBrightnessLocked(_ locked: Bool) {
+        guard isBrightnessLocked != locked else { return }
+        isBrightnessLocked = locked
+
+        if locked {
+            lockedBrightness = Dictionary(uniqueKeysWithValues: displays.map { ($0.id, $0.brightness) })
+            startLockWatchdog()
+        } else {
+            stopLockWatchdog()
+            lockedBrightness.removeAll()
+        }
+    }
+
     func toggleExtraDim() {
         extraDimEnabled.toggle()
     }
 
     func cleanupOverlays() {
+        stopLockWatchdog()
         ShadeOverlayManager.shared.removeAll()
+    }
+
+    // MARK: - Lock Enforcement
+
+    private func startLockWatchdog() {
+        lockWatchdogTask?.cancel()
+        lockWatchdogTask = Task { @MainActor [weak self] in
+            var tick: UInt64 = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard !Task.isCancelled, let self, self.isBrightnessLocked else { return }
+
+                tick &+= 1
+                let shouldCheckDDC = (tick % 14 == 0)
+
+                for item in self.displays {
+                    guard let target = self.lockedBrightness[item.id] else { continue }
+
+                    switch item.controlMode {
+                    case .native:
+                        if let current = DisplayServicesBridge.shared.getBrightness(displayID: item.id),
+                           abs(current - target) > 0.005 {
+                            DisplayServicesBridge.shared.setBrightness(displayID: item.id, value: target)
+                        }
+                    case .ddc:
+                        if shouldCheckDDC,
+                           let reading = await DDCController.shared.readBrightness(displayID: item.id),
+                           !Task.isCancelled,
+                           self.isBrightnessLocked,
+                           let latestTarget = self.lockedBrightness[item.id],
+                           abs(reading.normalized - latestTarget) > 0.02 {
+                            DDCController.shared.setBrightness(displayID: item.id, normalizedValue: latestTarget)
+                        }
+                    case .software:
+                        self.applySoftwareShade(for: item)
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopLockWatchdog() {
+        lockWatchdogTask?.cancel()
+        lockWatchdogTask = nil
     }
 
     // MARK: - Helpers

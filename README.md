@@ -20,7 +20,7 @@ brew update && brew upgrade --cask
 ## Apps
 
 ### Luma — Display Brightness Controller
-Menu bar brightness control for built-in and external (DDC) monitors, with quick presets and software Extra Dim.
+Menu bar brightness control for built-in and external (DDC) monitors, with brightness lock, Apple Night Shift, quick presets, and software Extra Dim.
 
 - **Source:** [`apps/Luma/`](apps/Luma/)
 - **Install:** `brew install --cask luma`
